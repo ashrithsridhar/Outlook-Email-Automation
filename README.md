@@ -1,121 +1,114 @@
-# Outlook-Email-Automation
+# CreateDraftsFromCSV — Outlook VBA macro (multi-CSV)
 
-# CreateDraftsFromCSV — Outlook VBA macro
+Reads every `.csv` in a `csvs` folder next to your `.oft` template, fills
+`{email}` and `{password}` from **columns 2 and 3** (by position, so header
+names and unused columns don't matter), and saves one **draft** per row.
+Nothing is sent — you review and send each one yourself.
 
-Opens a formatted `.oft` template, fills `{placeholders}` from a CSV, and saves
-one **draft** per row. Nothing is sent — you review and send each one yourself.
-No Python, no installs, no admin rights.
+## Folder layout
+
+```
+SomeFolder\
+  template.oft
+  csvs\
+    file1.csv
+    file2.csv
+    ...
+```
 
 ## How to use
 
 1. In Outlook press **Alt+F11** to open the VBA editor.
-2. **Insert → Module**, then paste in all the code below.
-3. Edit the CONFIG lines (paths, email column, CC).
-4. Click inside `CreateDraftsFromCSV` and press **F5** to run.
-5. Drafts appear in your Drafts folder for review.
+2. **Insert → Module**, paste in all the code below.
+3. Set `TEMPLATE_PATH` to your `.oft` (the `csvs` folder is found automatically).
+4. Put your `.oft` template and a `csvs` folder side by side, drop your CSV files in.
+5. Click inside `CreateDraftsFromCSV` and press **F5**. Drafts appear in Drafts.
 
 ## CSV format
 
-- Header row must be exactly: `email,password` (no space after the comma).
-- One row per recipient, e.g. `alice@corp.com,Xy7$kp2Q`
-- Wrap any field containing a comma or quote in double quotes.
-
-## Template
-
-- Save your message as **Outlook Template (\*.oft)** with the To/CC fields cleared.
-- Placeholders like `{email}` and `{password}` must be intact plain text
-  (retype in one pass if a tag fails to replace; apply coloring afterward).
+- Column 2 = email, column 3 = password. Columns 1 and 4 are ignored.
+- The first row of each file is treated as a header and skipped.
+- Any password containing a comma or quote must be double-quoted in the CSV
+  (Excel exports do this automatically).
 
 ## Macro
 
 ```vba
-' =====================================================================
-'  CreateDraftsFromCSV  -  Outlook VBA macro
-'  Fills a .oft template from a CSV and saves one DRAFT per row.
-'  Nothing is sent -- you review & send each one yourself.
-' =====================================================================
-
 Sub CreateDraftsFromCSV()
 
     ' ================= CONFIG - edit these =================
-    Const CSV_PATH As String = "C:\Users\YOURNAME\Documents\recipients.csv"
-    Const TEMPLATE_PATH As String = "C:\Users\YOURNAME\Documents\template.oft"
-    Const EMAIL_COLUMN As String = "email"   ' CSV column with the To: address
-    Const CC_SELF As String = ""             ' your address to CC yourself, or ""
-    Const PH_OPEN As String = "{"            ' placeholder start, e.g. {name}
-    Const PH_CLOSE As String = "}"           ' placeholder end
+    Const TEMPLATE_PATH As String = "C:\Users\yourname\Documents\template.oft"
+    Const CC_SELF As String = ""                 ' your address to CC yourself, or ""
+    Const EMAIL_COL As Long = 2                  ' 1-based column number: email
+    Const PASSWORD_COL As Long = 3               ' 1-based column number: password
+    Const EMAIL_TAG As String = "{email}"        ' tag in template for the email
+    Const PASSWORD_TAG As String = "{password}"  ' tag in template for the password
+    ' The macro reads every .csv inside a "csvs" folder next to the .oft file.
     ' ======================================================
 
-    Dim fso As Object, ts As Object
-    Dim headers() As String, fields() As String
-    Dim line As String
-    Dim i As Long, emailIdx As Long, created As Long
-    Dim mail As Object
-    Dim subj As String, body As String
-    Dim token As String, val As String, toAddr As String
+    Dim fso As Object, fld As Object, fil As Object, ts As Object
+    Dim csvFolder As String, line As String
+    Dim fields() As String
+    Dim emailVal As String, pwVal As String
+    Dim mail As Object, subj As String, body As String
+    Dim created As Long, filesDone As Long, isHeader As Boolean
 
     Set fso = CreateObject("Scripting.FileSystemObject")
 
-    If Not fso.FileExists(CSV_PATH) Then
-        MsgBox "CSV not found:" & vbCrLf & CSV_PATH, vbExclamation: Exit Sub
-    End If
     If Not fso.FileExists(TEMPLATE_PATH) Then
         MsgBox "Template not found:" & vbCrLf & TEMPLATE_PATH, vbExclamation: Exit Sub
     End If
 
-    Set ts = fso.OpenTextFile(CSV_PATH, 1)   ' 1 = ForReading
-
-    If ts.AtEndOfStream Then
-        MsgBox "The CSV is empty.", vbExclamation: ts.Close: Exit Sub
+    csvFolder = fso.BuildPath(fso.GetParentFolderName(TEMPLATE_PATH), "csvs")
+    If Not fso.FolderExists(csvFolder) Then
+        MsgBox "csvs folder not found:" & vbCrLf & csvFolder, vbExclamation: Exit Sub
     End If
 
-    ' --- read header row, find the email column ---
-    headers = ParseCSVLine(ts.ReadLine)
-    emailIdx = -1
-    For i = 0 To UBound(headers)
-        If LCase(Trim(headers(i))) = LCase(EMAIL_COLUMN) Then emailIdx = i
-    Next i
-    If emailIdx = -1 Then
-        MsgBox "No '" & EMAIL_COLUMN & "' column in the CSV header.", vbExclamation
-        ts.Close: Exit Sub
-    End If
+    created = 0: filesDone = 0
+    Set fld = fso.GetFolder(csvFolder)
 
-    ' --- one draft per data row ---
-    created = 0
-    Do While Not ts.AtEndOfStream
-        line = ts.ReadLine
-        If Trim(line) <> "" Then
-            fields = ParseCSVLine(line)
+    For Each fil In fld.Files
+        If LCase(fso.GetExtensionName(fil.Name)) = "csv" Then
+            filesDone = filesDone + 1
+            Set ts = fso.OpenTextFile(fil.Path, 1)   ' 1 = ForReading
+            isHeader = True
 
-            toAddr = ""
-            If emailIdx <= UBound(fields) Then toAddr = Trim(fields(emailIdx))
+            Do While Not ts.AtEndOfStream
+                line = ts.ReadLine
+                If isHeader Then
+                    isHeader = False                 ' skip the header row
+                ElseIf Trim(line) <> "" Then
+                    fields = ParseCSVLine(line)
 
-            If toAddr <> "" Then
-                Set mail = Application.CreateItemFromTemplate(TEMPLATE_PATH)
-                subj = mail.Subject
-                body = mail.HTMLBody
+                    emailVal = "": pwVal = ""
+                    If UBound(fields) >= (EMAIL_COL - 1) Then emailVal = Trim(fields(EMAIL_COL - 1))
+                    If UBound(fields) >= (PASSWORD_COL - 1) Then pwVal = fields(PASSWORD_COL - 1)
 
-                For i = 0 To UBound(headers)
-                    token = PH_OPEN & Trim(headers(i)) & PH_CLOSE
-                    If i <= UBound(fields) Then val = fields(i) Else val = ""
-                    subj = Replace(subj, token, val)
-                    body = Replace(body, token, HtmlEncode(val))
-                Next i
+                    If emailVal <> "" Then
+                        Set mail = Application.CreateItemFromTemplate(TEMPLATE_PATH)
+                        subj = mail.Subject
+                        body = mail.HTMLBody
 
-                mail.To = toAddr
-                If CC_SELF <> "" Then mail.CC = CC_SELF
-                mail.Subject = subj
-                mail.HTMLBody = body
-                mail.Save                 ' -> Drafts folder. Does NOT send.
-                ' mail.Display            ' <- uncomment to pop each one open instead
-                created = created + 1
-            End If
+                        subj = Replace(subj, EMAIL_TAG, emailVal)
+                        subj = Replace(subj, PASSWORD_TAG, pwVal)
+                        body = Replace(body, EMAIL_TAG, HtmlEncode(emailVal))
+                        body = Replace(body, PASSWORD_TAG, HtmlEncode(pwVal))
+
+                        mail.To = emailVal
+                        If CC_SELF <> "" Then mail.CC = CC_SELF
+                        mail.Subject = subj
+                        mail.HTMLBody = body
+                        mail.Save                    ' -> Drafts. Does NOT send.
+                        created = created + 1
+                    End If
+                End If
+            Loop
+            ts.Close
         End If
-    Loop
+    Next fil
 
-    ts.Close
-    MsgBox created & " draft(s) created in your Drafts folder." & vbCrLf & _
-           "Review each one and send it yourself.", vbInformation
+    MsgBox created & " draft(s) created from " & filesDone & " CSV file(s)." & vbCrLf & _
+           "They're in your Drafts folder for review.", vbInformation
 
 End Sub
 
@@ -169,3 +162,9 @@ Function HtmlEncode(ByVal s As String) As String
     HtmlEncode = s
 End Function
 ```
+
+## Security note
+
+Do **not** commit the CSV files to your repo — they hold real passwords. Keep
+them only on the work laptop, and delete them once your drafts are sent. This
+`.md` (the macro) contains no secrets and is safe to store.
